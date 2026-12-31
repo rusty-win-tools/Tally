@@ -353,7 +353,7 @@ impl Tally {
         });
         let totals = self.doc.totals();
         if let Ok(totals) = &totals {
-            ui.columns(3, |cols| {
+            p::card_row(ui, t, 3, |cols| {
                 for (i, (label, value)) in [
                     ("Monthly equivalent", totals.monthly()),
                     ("Annual recurring", totals.recurring),
@@ -362,7 +362,7 @@ impl Tally {
                 .into_iter()
                 .enumerate()
                 {
-                    p::panel(&mut cols[i], t, |ui| {
+                    cols[i].scope(|ui| {
                         ui.label(p::small(t, label));
                         let v = format!("{} {}", self.doc.base, money(value));
                         ui.add(
