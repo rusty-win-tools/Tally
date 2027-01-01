@@ -16,11 +16,14 @@ public sealed partial class MainWindow
     private readonly StackPanel ratesPage = new() { Spacing = 14 };
     private readonly TextBox sourceText = new()
     {
-        Header = "Paste prices or read an image locally", AcceptsReturn = true, Height = 140,
+        Header = "Source text", AcceptsReturn = true, Height = 196,
         TextWrapping = TextWrapping.Wrap, PlaceholderText = "One price per line, for example Internet $65 / month"
     };
-    private readonly ListView review = new() { MaxHeight = 340, SelectionMode = ListViewSelectionMode.Multiple };
+    private readonly ListView review = new() { MaxHeight = 420, SelectionMode = ListViewSelectionMode.Multiple };
     private readonly TextBlock reviewStatus = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly StackPanel reviewTools = new();
+    private readonly Border reviewEmpty = RustyUi.Empty("\uE8B5", "Check detected prices here",
+        "Choose Find prices, then correct quantities, currencies and billing periods before adding them.");
     private readonly Image scan = new() { MaxHeight = 300, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly Expander sourcePreview = new() { Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly List<Price> pending = [];
@@ -45,23 +48,12 @@ public sealed partial class MainWindow
         return result;
     }
 
-    private static StackPanel Bar(params UIElement[] elements)
+    private static TextBlock Note(string text)
     {
-        var panel = Stack(elements);
-        panel.Orientation = Orientation.Horizontal;
-        return panel;
-    }
-
-    private static Grid Columns(params FrameworkElement[] elements)
-    {
-        var grid = new Grid { ColumnSpacing = 12 };
-        foreach (var item in elements)
-        {
-            Grid.SetColumn(item, grid.ColumnDefinitions.Count);
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.Children.Add(item);
-        }
-        return grid;
+        var note = Caption(text);
+        note.TextWrapping = TextWrapping.Wrap;
+        note.TextTrimming = TextTrimming.None;
+        return note;
     }
 
     private static ComboBox Choice(string header, string[] options, int selected) => new()
@@ -90,10 +82,10 @@ public sealed partial class MainWindow
         Command(VirtualKey.Enter, () => hostIndex == 1 && pending.Count == 0 ? FindPrices() : Task.CompletedTask);
         estimatePage.Children.Add(Caption("Loading your estimate…"));
         AddPage("Estimate", "\uE8EF", new ScrollViewer { Content = estimatePage }, EnsureEstimate,
-            Bar(ActionButton("New", () => Replace(false)), ActionButton("Open", () => Replace(true)),
+            RustyUi.Toolbar(ActionButton("New", () => Replace(false)), ActionButton("Open", () => Replace(true)),
                 ActionButton("Save as", () => Save(false)), ActionButton("+ Line", () => EditPrice(-1), true)));
         AddPage("Add prices", "\uE8B5", ImportPage(), EnsureEstimate,
-            Bar(ActionButton("Capture region  ·  F8", CaptureRegion), ActionButton("Open image", ChooseImage)));
+            RustyUi.Toolbar(ActionButton("Capture region  ·  F8", CaptureRegion), ActionButton("Open image", ChooseImage)));
         AddPage("Rates", "\uE895", new ScrollViewer { Content = ratesPage }, EnsureEstimate);
         var conversion = new StackPanel { Spacing = 12 };
         AddPage("Convert", "\uE8AB", new ScrollViewer { Content = conversion }, async () =>
@@ -123,35 +115,48 @@ public sealed partial class MainWindow
         estimatePage.Children.Clear();
         if (state.TryGetProperty("totals", out var totals))
         {
-            Border Metric(string title, string key) => Card(Stack(Caption(title),
-                new TextBlock { Text = $"{Currency} {totals.GetProperty(key)}", FontSize = 21,
-                    TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }));
-            estimatePage.Children.Add(Columns(Metric("Monthly equivalent", "monthly"),
-                Metric("Annual recurring", "recurring"), Metric("First year", "year")));
-            estimatePage.Children.Add(Caption($"{totals.GetProperty("rows")} included   •   One-time: {totals.GetProperty("once")}   •   First-year tax: {totals.GetProperty("tax")}   •   Monthly excludes one-time costs"));
+            string Money(string key) => $"{Currency} {totals.GetProperty(key)}";
+            Border Amount(string title, string key, string hint)
+            {
+                var value = RustyUi.Cell(Money(key), numeric: true);
+                value.Style = StyleFor("SectionTitle");
+                value.FontSize = 20;
+                value.IsTextSelectionEnabled = true;
+                value.TextWrapping = TextWrapping.Wrap;
+                var content = Stack(Caption(title), value, Note(hint));
+                content.Spacing = 4;
+                return Card(content);
+            }
+            estimatePage.Children.Add(RustyUi.Tiles(new[] {
+                Amount("Monthly equivalent", "monthly", "Excludes one-time costs"),
+                Amount("Annual recurring", "recurring", $"One-time costs: {Money("once")}"),
+                Amount("First year", "year", $"Includes {Money("tax")} tax")
+            }, 195, 3));
         }
         else
         {
             estimatePage.Children.Add(new InfoBar { Title = "Totals paused", Message = state.GetProperty("problem").ToString(),
                 IsClosable = false, IsOpen = true, Severity = InfoBarSeverity.Warning });
         }
-        estimatePage.Children.Add(Bar(Link("Add prices", 1), ActionButton("Capture", CaptureRegion),
-            Link($"Rates  ·  {Doc.GetProperty("tax")}% tax", 2), ActionButton("Copy table", CopyTable),
-            ActionButton("Export CSV", () => Save(true))));
         int remaining = estimate.GetProperty("remaining").GetInt32();
         var undo = ActionButton("Undo remove", RestoreLine);
         var removed = estimate.GetProperty("restore");
         undo.Visibility = ShowIf(removed.ValueKind == JsonValueKind.Object);
         undo.IsEnabled = remaining > 0;
         if (removed.ValueKind == JsonValueKind.Object) ToolTipService.SetToolTip(undo, $"Restore {removed.GetProperty("name")}");
-        estimatePage.Children.Add(Row(new Grid(), Heading($"Line items  ·  {lines.Length}" + (dirty ? "   •   Unsaved" : "")), undo));
+        var status = RustyUi.Badge("Unsaved");
+        status.Visibility = ShowIf(dirty);
+        estimatePage.Children.Add(RustyUi.Toolbar(Link("Add prices", 1), ActionButton("Capture  ·  F8", CaptureRegion),
+            Link($"Rates  ·  {Doc.GetProperty("tax")}% tax", 2), ActionButton("Copy table", CopyTable),
+            ActionButton("Export CSV", () => Save(true)), undo));
+        var title = RustyUi.Toolbar(Heading("Line items"),
+            RustyUi.Badge($"{lines.Count(line => line.included):N0} of {lines.Length:N0} included"), status);
         if (lines.Length == 0)
-            estimatePage.Children.Add(Card(Stack(Heading("Start a cost comparison"),
-                Caption("Use + Line for a single payment, subscription or credit. Import several with Add prices."))));
-        else estimatePage.Children.Add(EstimateLines(lines));
-        if (remaining == 0) estimatePage.Children.Add(Caption("This estimate has 1,000 lines. Remove a line to make room."));
-        estimatePage.Children.Add(Caption("Drop one JSON estimate or price image.  Ctrl+O Open   ·   Ctrl+N Line   ·   Ctrl+S Save as   ·   Ctrl+Shift+S Export CSV"));
-        estimatePage.Children.Add(Caption("Save as creates a new JSON file. Included source text also appears in copied and exported tables."));
+            estimatePage.Children.Add(Stack(title, RustyUi.Empty("\uE8EF", "Start a cost comparison",
+                "Use + Line for a payment, subscription or credit. Paste several with Add prices, or drop a price image or JSON estimate.")));
+        else estimatePage.Children.Add(EstimateLines(lines, title));
+        if (remaining == 0) estimatePage.Children.Add(Note("This estimate has 1,000 lines. Remove a line to make room."));
+        estimatePage.Children.Add(Note("Ctrl+O Open   ·   Ctrl+N Add line   ·   Ctrl+S Save new JSON   ·   Ctrl+Shift+S Export CSV\nCopied and exported tables include source text for included lines."));
         if (resetRates || rateDraft?.Invoke() != true) BuildRates(lines);
         UpdateSelection();
     }
@@ -182,12 +187,13 @@ public sealed partial class MainWindow
         var taxable = new CheckBox { Content = "Taxable", IsChecked = original.taxable };
         var included = new CheckBox { Content = "Include in totals", IsChecked = original.included, Visibility = importing ? Visibility.Collapsed : Visibility.Visible };
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        var panel = Stack(name, Columns(amount, currency), Columns(quantity, period), Bar(taxable, included), error);
+        var panel = Stack(name, RustyUi.Pair(amount, currency, 330, 1.5), RustyUi.Pair(quantity, period, 330),
+            RustyUi.Toolbar(taxable, included), error);
         if (original.source.Length > 0)
             panel.Children.Add(new TextBlock { Text = $"Source: {original.source}", TextWrapping = TextWrapping.Wrap });
         var dialog = new ContentDialog
         {
-            XamlRoot = Root.XamlRoot, Title = index < 0 ? "New line" : "Edit line",
+            XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = index < 0 ? "New line" : "Edit line",
             Content = new ScrollViewer { Content = panel }, PrimaryButtonText = index < 0 ? "Add line" : "Apply",
             CloseButtonText = "Cancel", SecondaryButtonText = importing ? "Remove suggestion" : index >= 0 ? "Remove" : ""
         };
@@ -239,8 +245,9 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(review, "Choose detected prices to include");
         AutomationProperties.SetName(scan, "Image sent to local OCR");
         sourcePreview.Content = scan;
+        review.ItemContainerStyle = StyleFor("ResultItem");
         review.SelectionChanged += (_, _) => UpdateSelection();
-        UpdateSelection();
+        AutomationProperties.SetLiveSetting(reviewStatus, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         var find = ActionButton("Find prices", FindPrices, true);
         var unlock = ActionButton("Edit source", async () =>
         {
@@ -252,25 +259,38 @@ public sealed partial class MainWindow
         {
             if (!Occupied && await ConfirmAsync("Clear this import?", "Discard the text, image and any pending price corrections?", "Clear")) ClearImport();
         });
-        return new ScrollViewer { Content = Stack(Card(Stack(
-            Caption("Drop an image or use Ctrl+I. Check the text, then press Ctrl+Enter to find prices."), CaptureShortcut(), sourcePreview,
-            sourceText, Bar(find, unlock, discard))), reviewStatus, Bar(ActionButton("Select all", () =>
+        sourceText.RegisterPropertyChangedCallback(TextBox.IsReadOnlyProperty, (_, _) => SetMode());
+        void SetMode()
+        {
+            find.Visibility = ShowIf(!sourceText.IsReadOnly);
+            unlock.Visibility = ShowIf(sourceText.IsReadOnly);
+        }
+        SetMode();
+        var source = Card(Stack(Heading("Paste or capture"),
+            Note("Drop an image or open one with Ctrl+I. Windows reads it locally. Check the text, then press Ctrl+Enter."),
+            sourcePreview, sourceText, RustyUi.Toolbar(find, unlock, discard), CaptureShortcut()));
+        reviewTools.Children.Add(RustyUi.Toolbar(ActionButton("Select all", () =>
         {
             review.SelectAll();
             return Task.CompletedTask;
         }), ActionButton("Clear selection", () => { review.SelectedItems.Clear(); return Task.CompletedTask; }),
-            ActionButton("Review selected", ReviewPrices, true)), review,
-            Caption("Only selected lines and their source text enter the estimate. Other pending text is not saved.")) };
+            ActionButton("Review selected", ReviewPrices, true)));
+        var suggestions = Card(Stack(Heading("Suggestions"), reviewEmpty, reviewStatus, reviewTools, review,
+            Note("Only selected lines and their source text enter the estimate. Other pending text is not saved.")));
+        UpdateSelection();
+        return new ScrollViewer { Content = RustyUi.Pair(source, suggestions, 795, .85) };
     }
 
-    private int[] SelectedPrices() => review.SelectedItems.Cast<StackPanel>().Select(p => (int)p.Tag).Order().ToArray();
+    private int[] SelectedPrices() => review.SelectedItems.Cast<FrameworkElement>().Select(p => (int)p.Tag).Order().ToArray();
 
     private void UpdateSelection()
     {
         sourceText.IsReadOnly = pending.Count > 0;
+        review.Visibility = reviewTools.Visibility = ShowIf(pending.Count > 0);
+        reviewEmpty.Visibility = ShowIf(pending.Count == 0);
         int room = estimate.ValueKind == JsonValueKind.Object ? estimate.GetProperty("remaining").GetInt32() : 0;
         reviewStatus.Text = pending.Count == 0
-            ? "No clipboard monitoring. Correct prices, IDs, dates and billing periods before adding."
+            ? "Tally never watches the clipboard. Check for IDs or dates mistaken for prices."
             : review.SelectedItems.Count > room ? $"Select at most {room} prices. There are {review.SelectedItems.Count} selected."
             : $"{review.SelectedItems.Count} of {pending.Count} prices selected. Edit suggestions individually or choose Edit source to start over.";
     }
@@ -303,6 +323,8 @@ public sealed partial class MainWindow
             if (version != revision || text != sourceText.Text || pending.Count != 0) return;
             pending.AddRange(rows.Deserialize<Price[]>() ?? []);
             PopulateReview(Enumerable.Range(0, pending.Count));
+            if (pending.Count == 0) reviewStatus.Text = "No prices found. Check the amounts or paste a line such as Internet $65 / month.";
+            else reviewTools.StartBringIntoView();
         }
         finally { editing = false; }
     }
@@ -331,8 +353,8 @@ public sealed partial class MainWindow
                 ItemsSource = items.Select((item, index) => $"{(similar.Contains(index) ? "Repeat?   " : "")}{item.name}   ·   {Describe(item)}").ToArray() };
             AutomationProperties.SetName(list, "Selected prices and possible repeats");
             content.Children.Add(list);
-            content.Children.Add(Caption("Adding finishes this import and clears unselected suggestions."));
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = $"Add {items.Length} prices?",
+            content.Children.Add(Note("Adding finishes this import and clears unselected suggestions."));
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = $"Add {items.Length} prices?",
                 Content = new ScrollViewer { Content = content }, PrimaryButtonText = "Add selected", CloseButtonText = "Back" };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
             ShowEstimate(await CallAsync(new { op = "add", revision = version, items }));
@@ -349,9 +371,17 @@ public sealed partial class MainWindow
         {
             int index = i;
             var item = pending[i];
-            var row = Bar(ActionButton($"Edit {i + 1}", () => EditPrice(index, true)),
-                Stack(Heading($"{item.name}  ·  {Describe(item)}"), Caption(item.source)));
-            ToolTipService.SetToolTip(row, item.source);
+            var edit = IconButton("\uE70F", $"Edit suggestion {i + 1}: {item.name}");
+            edit.Click += async (_, _) => await GuardAsync(() => EditPrice(index, true));
+            var summary = RustyUi.Cells((RustyUi.Cell($"{i + 1}. {item.name}"), 1.3),
+                (RustyUi.Cell($"{item.currency} {item.price}", numeric: true), 1));
+            var details = Stack(summary, RustyUi.Cell($"{item.quantity} × {item.period}  ·  {(item.taxable ? "Taxable" : "Tax free")}", muted: true),
+                RustyUi.Cell(item.source, muted: true));
+            details.Spacing = 2;
+            var row = Row(new Grid(), details, edit);
+            string description = $"{item.name}  ·  {Describe(item)}\n{item.source}";
+            AutomationProperties.SetName(row, description);
+            ToolTipService.SetToolTip(row, description);
             row.Tag = index;
             review.Items.Add(row);
         }
@@ -423,21 +453,33 @@ public sealed partial class MainWindow
         var currency = Choice("Report in", Currencies, Array.IndexOf(Currencies, Currency));
         var tax = new TextBox { Header = "Tax %  ·  0–100", Text = Doc.GetProperty("tax").ToString(), MaxLength = 40 };
         var fields = new Dictionary<string, TextBox>();
-        var ratePanel = Stack(Heading($"One foreign unit in {Currency}"), Caption("Enter positive rates with up to six decimals. No live feed."));
-        foreach (var code in Currencies.Where(c => c != Currency))
+        var ratePanel = Stack(Heading($"Value of one unit in {Currency}"),
+            Note("Enter positive rates with up to six decimals. Exchange rates are manual."));
+        var used = lines.Where(l => l.included).Select(l => l.currency).ToHashSet();
+        foreach (var code in Currencies.Where(c => c != Currency).OrderByDescending(used.Contains))
         {
-            var inUse = lines.Any(l => l.included && l.currency == code);
+            var inUse = used.Contains(code);
             var box = new TextBox { MaxLength = 88, PlaceholderText = inUse ? "Required" : "Optional",
+                TextAlignment = TextAlignment.Right,
                 Text = Doc.GetProperty("rates").TryGetProperty(code, out var value) ? value.ToString() : "" };
             AutomationProperties.SetName(box, $"One {code} in {Currency}");
             fields[code] = box;
-            ratePanel.Children.Add(Columns(Heading($"1 {code}"), box, Caption(inUse ? $"{Currency}   •   In use" : Currency)));
+            ratePanel.Children.Add(RustyUi.Cells((RustyUi.Cell($"1 {code}"), .7), (box, 1.7),
+                (RustyUi.Cell(inUse ? $"{Currency} · In use" : Currency, muted: true), 1.1)));
         }
         rateDraft = () => tax.Text != saved.GetProperty("tax").ToString() ||
             currency.SelectedItem?.ToString() != initialCurrency ||
             fields.Any(f => f.Value.Text != (saved.GetProperty("rates").TryGetProperty(f.Key, out var v) ? v.ToString() : ""));
-        currency.SelectionChanged += (_, _) => ratePanel.Visibility = currency.SelectedItem?.ToString() == initialCurrency
-            ? Visibility.Visible : Visibility.Collapsed;
+        var rateCard = Card(ratePanel);
+        var resetNotice = RustyUi.Empty("\uE895", "Rates will be cleared",
+            "Apply the new reporting currency to enter its rates. Line currencies stay the same.");
+        resetNotice.Visibility = Visibility.Collapsed;
+        currency.SelectionChanged += (_, _) =>
+        {
+            bool changed = currency.SelectedItem?.ToString() != initialCurrency;
+            rateCard.Visibility = ShowIf(!changed);
+            resetNotice.Visibility = ShowIf(changed);
+        };
         var apply = ActionButton("Apply to estimate", async () =>
         {
             string code = currency.SelectedItem.ToString() ?? Currency;
@@ -455,14 +497,16 @@ public sealed partial class MainWindow
             }
             finally { editing = false; ratesPage.IsHitTestVisible = true; }
         }, true);
-        ratesPage.Children.Add(Card(Stack(Columns(currency, tax), Bar(apply, ActionButton("Undo edits", () =>
+        var settings = Card(Stack(Heading("Estimate settings"), RustyUi.Pair(currency, tax, 305),
+            RustyUi.Toolbar(apply, ActionButton("Undo edits", () =>
         {
             BuildRates(Doc.GetProperty("items").Deserialize<Price[]>() ?? []);
             return Task.CompletedTask;
         })),
-            Caption("Changes take effect only after Apply. Tax is rounded per payment after conversion."),
-            Caption("Annual costs use 365 daily, 52 weekly, 12 monthly or 4 quarterly payments."))));
-        ratesPage.Children.Add(Card(ratePanel));
+            Note("Changes take effect only after Apply. Tax is rounded per payment after conversion."),
+            Note("Annual costs use 365 daily, 52 weekly, 12 monthly or 4 quarterly payments.")));
+        settings.VerticalAlignment = VerticalAlignment.Top;
+        ratesPage.Children.Add(RustyUi.Pair(settings, Stack(rateCard, resetNotice), 715, .86));
     }
 
     private async Task Replace(bool open, string[]? paths = null)
@@ -510,8 +554,8 @@ public sealed partial class MainWindow
         if (folder == null) return;
         var extension = csv ? ".csv" : ".json";
         var name = new TextBox { Header = $"New filename ({extension})", Text = "Estimate", MaxLength = 180 };
-        var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = csv ? "Export table" : "Save estimate",
-            Content = Stack(name, Caption("Existing files are never replaced. Pending prices are not saved.")),
+        var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = csv ? "Export table" : "Save estimate",
+            Content = Stack(name, Note("Existing files are never replaced. Pending prices are not saved.")),
             PrimaryButtonText = "Save", CloseButtonText = "Cancel" };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         string filename = name.Text.Trim();
@@ -546,28 +590,47 @@ public sealed partial class MainWindow
         var unit = new ComboBox { Header = "From", HorizontalAlignment = HorizontalAlignment.Stretch };
         var input = new TextBox { Header = "Value", PlaceholderText = "Enter a number" };
         var results = Stack();
+        var empty = RustyUi.Empty("\uE8AB", "Compare units", "Enter a value and press Enter to see all equivalent units.");
+        void Reset()
+        {
+            results.Children.Clear();
+            results.Children.Add(empty);
+        }
         void SetUnits()
         {
             unit.ItemsSource = groups[family.SelectedIndex].GetProperty("units").EnumerateArray().Select(u => u.ToString()).ToArray();
             unit.SelectedIndex = 0;
-            results.Children.Clear();
+            Reset();
         }
         SetUnits();
         family.SelectionChanged += (_, _) => SetUnits();
-        input.TextChanged += (_, _) => results.Children.Clear();
-        unit.SelectionChanged += (_, _) => results.Children.Clear();
+        input.TextChanged += (_, _) => Reset();
+        unit.SelectionChanged += (_, _) => Reset();
         async Task ConvertValue()
         {
             var request = new { op = "convert", family = family.SelectedIndex, from = unit.SelectedIndex, value = input.Text };
             var entries = await CallAsync(request);
             if (request.family != family.SelectedIndex || request.from != unit.SelectedIndex || request.value != input.Text) return;
             results.Children.Clear();
+            Grid ConversionRow(FrameworkElement name, FrameworkElement number, FrameworkElement action) =>
+                Row(new Grid(), RustyUi.Cells((name, 1), (number, 1.8)), action);
+            results.Children.Add(ConversionRow(RustyUi.Cell("Unit", muted: true), RustyUi.Cell("Equivalent", true, true),
+                new Grid { Width = 34 }));
             foreach (var entry in entries.EnumerateArray())
             {
                 string value = entry.GetProperty("value").ToString();
-                results.Children.Add(Card(Columns(Heading(entry.GetProperty("unit").ToString()),
-                    new TextBlock { Text = value, IsTextSelectionEnabled = true, VerticalAlignment = VerticalAlignment.Center },
-                    ActionButton("Copy value", () => { CopyText(value); Notify("Value copied."); return Task.CompletedTask; }))));
+                string name = entry.GetProperty("unit").ToString();
+                var number = RustyUi.Cell(value, numeric: true);
+                number.IsTextSelectionEnabled = true;
+                number.TextWrapping = TextWrapping.Wrap;
+                var copy = IconButton("\uE8C8", $"Copy value in {name}");
+                copy.Click += async (_, _) => await GuardAsync(() =>
+                {
+                    CopyText(value);
+                    Notify("Value copied.");
+                    return Task.CompletedTask;
+                });
+                results.Children.Add(ConversionRow(RustyUi.Cell(name), number, copy));
             }
         }
         input.KeyDown += async (_, args) =>
@@ -577,7 +640,8 @@ public sealed partial class MainWindow
             await GuardAsync(ConvertValue);
         };
         var convert = ActionButton("Convert", ConvertValue, true);
-        page.Children.Add(Card(Stack(Columns(family, input, unit), convert, Caption("Unit conversions never change the estimate."))));
-        page.Children.Add(results);
+        var form = Card(Stack(family, RustyUi.Pair(input, unit, 310), convert, Note("Conversions never change the estimate.")));
+        form.VerticalAlignment = VerticalAlignment.Top;
+        page.Children.Add(RustyUi.Pair(form, Card(results), 695, .86));
     }
 }

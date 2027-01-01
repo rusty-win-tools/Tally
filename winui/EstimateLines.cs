@@ -36,29 +36,41 @@ public sealed partial class MainWindow
         finally { editing = false; }
     }
 
-    private Border EstimateLines(Price[] lines)
+    private Border EstimateLines(Price[] lines, Panel title)
     {
-        var query = lineFilter = new TextBox { Text = lineQuery, PlaceholderText = "Find item, amount, currency or source  ·  Ctrl+F" };
+        var query = lineFilter = new TextBox { Text = lineQuery, PlaceholderText = "Find an item, amount or source  ·  Ctrl+F" };
         AutomationProperties.SetName(query, "Filter estimate lines without changing totals");
-        var list = new ListView { MaxHeight = 360, SelectionMode = ListViewSelectionMode.None };
+        var list = new ListView { MaxHeight = 520, SelectionMode = ListViewSelectionMode.None };
         AutomationProperties.SetName(list, "Estimate lines");
         var count = Caption("");
-        var previous = new Button { Content = "Previous" };
-        var next = new Button { Content = "Next" };
-        var pager = Bar(previous, next, count);
-        previous.Click += (_, _) => { linePage--; Refresh(); };
-        next.Click += (_, _) => { linePage++; Refresh(); };
+        var previous = IconButton("\uE76B", "Previous group of lines");
+        var next = IconButton("\uE76C", "Next group of lines");
+        var pager = RustyUi.Toolbar(count, previous, next);
+        var empty = RustyUi.Empty("\uE721", "No matching lines", "Try another item, currency or amount, or clear the filter.");
+        Grid Fields(string item, string cadence, string quantity, string price, bool header = false) =>
+            RustyUi.Cells((RustyUi.Cell(item, muted: header), 2.6), (RustyUi.Cell(cadence, muted: true), 1.2),
+                (RustyUi.Cell(quantity, true, header), .8), (RustyUi.Cell(price, true, header), 1.8));
+        var includeTitle = RustyUi.Cell("Use", muted: true);
+        includeTitle.Width = 34;
+        var flags = RustyUi.Cells((RustyUi.Cell("Tax", muted: true), 1), (RustyUi.Cell("Edit", muted: true), 1));
+        flags.Width = 76;
+        var header = Row(includeTitle, Fields("Item", "Billing", "Qty", "Unit price", true), flags);
+        var strip = RustyUi.Inset(header);
+        strip.Padding = new Thickness(8, 6, 8, 6);
+        list.Header = strip;
+        var periods = estimate.GetProperty("periods").EnumerateArray()
+            .ToDictionary(p => p.GetProperty("id").ToString(), p => p.GetProperty("label").ToString());
 
         void Add(int index)
         {
             var item = lines[index];
             string name = string.IsNullOrWhiteSpace(item.name) ? "Untitled" : item.name;
-            var included = new CheckBox { IsChecked = item.included, MinWidth = 30 };
-            var tax = new CheckBox { Content = "Tax", IsChecked = item.taxable, MinWidth = 55 };
+            var included = new CheckBox { IsChecked = item.included, MinWidth = 0, Width = 34 };
+            var tax = new CheckBox { IsChecked = item.taxable, MinWidth = 0, Width = 34 };
             AutomationProperties.SetName(included, $"Include line {index + 1}: {name}");
             AutomationProperties.SetName(tax, $"Apply tax to line {index + 1}: {name}");
-            var edit = ActionButton("Edit", () => EditPrice(index));
-            AutomationProperties.SetName(edit, $"Edit or remove line {index + 1}: {name}");
+            var edit = IconButton("\uE70F", $"Edit or remove line {index + 1}: {name}");
+            edit.Click += async (_, _) => await GuardAsync(() => EditPrice(index));
             async void Mark(object sender, RoutedEventArgs args)
             {
                 if (!Occupied)
@@ -79,15 +91,16 @@ public sealed partial class MainWindow
             }
             included.Click += Mark;
             tax.Click += Mark;
-            var nameLabel = Heading($"{index + 1}.   {name}");
-            nameLabel.TextTrimming = TextTrimming.CharacterEllipsis;
-            var details = Stack(nameLabel, Caption(Describe(item)));
-            details.Spacing = 2;
-            details.Opacity = item.included ? 1 : .7;
-            ToolTipService.SetToolTip(details, item.source.Length > 0 ? $"{name}\n{item.source}" : name);
-            var row = Row(included, details, Bar(tax, edit));
-            row.Margin = new Thickness(0, 5, 0, 5);
-            list.Items.Add(new ListViewItem { Content = row, HorizontalContentAlignment = HorizontalAlignment.Stretch });
+            var details = Fields($"{index + 1}. {name}", periods[item.period], item.quantity.ToString(),
+                $"{item.currency} {item.price}");
+            details.Opacity = item.included ? 1 : .72;
+            string label = $"{name}  ·  {Describe(item)}";
+            ToolTipService.SetToolTip(details, item.source.Length > 0 ? $"{label}\n{item.source}" : label);
+            var row = Row(included, details, RustyUi.Toolbar(tax, edit));
+            var entry = new ListViewItem { Style = StyleFor("ResultItem"), Content = row,
+                Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0) };
+            AutomationProperties.SetName(entry, label);
+            list.Items.Add(entry);
         }
 
         void Refresh()
@@ -96,18 +109,22 @@ public sealed partial class MainWindow
             var matches = Enumerable.Range(0, lines.Length).Where(i => term.Length == 0 ||
                 lines[i].name.Contains(term, StringComparison.CurrentCultureIgnoreCase) ||
                 lines[i].source.Contains(term, StringComparison.CurrentCultureIgnoreCase) ||
+                periods[lines[i].period].Contains(term, StringComparison.CurrentCultureIgnoreCase) ||
                 Describe(lines[i]).Contains(term, StringComparison.CurrentCultureIgnoreCase)).ToArray();
             linePage = Math.Clamp(linePage, 0, Math.Max(0, (matches.Length - 1) / LinePageSize));
             int offset = linePage * LinePageSize, end = Math.Min(matches.Length, offset + LinePageSize);
             previous.IsEnabled = offset > 0;
             next.IsEnabled = end < matches.Length;
             previous.Visibility = next.Visibility = ShowIf(matches.Length > LinePageSize);
-            count.Text = matches.Length == 0 ? "No matches. Try another term." :
-                $"{offset + 1}–{end} of {matches.Length}   ·   Totals use all included lines.";
+            count.Text = matches.Length == 0 ? "" : $"{offset + 1}–{end} of {matches.Length}";
+            empty.Visibility = ShowIf(matches.Length == 0);
+            list.Visibility = ShowIf(matches.Length > 0);
             list.Items.Clear();
             for (int i = offset; i < end; i++) Add(matches[i]);
         }
 
+        previous.Click += (_, _) => { linePage--; Refresh(); };
+        next.Click += (_, _) => { linePage++; Refresh(); };
         query.TextChanged += (_, _) =>
         {
             if (lineFilter != query || lineQuery == query.Text) return;
@@ -116,6 +133,7 @@ public sealed partial class MainWindow
             Refresh();
         };
         Refresh();
-        return Card(Stack(query, pager, Caption("Check a line to include it. Edit to change its details or remove it."), list));
+        return Card(Stack(RustyUi.Pair(title, query, 685, 1.2), list, empty,
+            Row(new Grid(), Note("Check Use to include a line. Filtering does not change totals."), pager)));
     }
 }
