@@ -27,6 +27,13 @@ Both formats contain the WinUI 3 app, its local Rust engine, .NET and the Window
 `Get-FileHash .\Tally-windows-x64.msi -Algorithm SHA256`, replacing the filename with your MSI or ZIP.
 Compare the hash with the entry in [SHA256SUMS.txt](https://github.com/rusty-win-tools/Tally/releases/latest/download/SHA256SUMS.txt) from the same release.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
